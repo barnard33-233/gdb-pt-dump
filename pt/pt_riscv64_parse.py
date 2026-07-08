@@ -59,12 +59,19 @@ class PT_RiscV64_Backend(PTArchBackend):
     def riscv64_semantically_similar(p1, p2) -> bool:
         return p1.x == p2.x and p1.w == p2.w and p1.r == p2.r and p1.s == p2.s
 
-    def parse_entries(self, table, as_size, lvl):
+    def parse_entries(self, table, as_size, lvl, is_g_stage=False):
         dirs = []
         pages = []
         entries = []
+        # In the G-stage x4 schemes (Sv39x4/Sv48x4/Sv57x4) only the root page
+        # table is widened by 2 bits, making it 16 KiB / 2048 entries.
+        is_widened_root = is_g_stage and lvl == 1
         try:
-            entries = split_range_into_int_values(read_page(self.machine, table.phys[0]), 8)
+            if is_widened_root:
+                table_bytes = read_16k_page(self.machine, table.phys[0])
+            else:
+                table_bytes = read_page(self.machine, table.phys[0])
+            entries = split_range_into_int_values(table_bytes, 8)
         except:
             pass
         for i, pa in enumerate(entries):
@@ -85,22 +92,25 @@ class PT_RiscV64_Backend(PTArchBackend):
                     dirs.append(Riscv64_Page(child_va, phys_addr, None, None, None, None, None))
         return dirs, pages
 
-    def traverse_table(self, pt_addr, as_size):
+    def traverse_table(self, pt_addr, as_size, is_g_stage=False):
         root = Riscv64_Page(0, pt_addr, 0, 0, 0, 0, 0)
-        directories, leafs = self.parse_entries(root, as_size, lvl=1)
+        directories, leafs = self.parse_entries(root, as_size, lvl=1, is_g_stage=is_g_stage)
 
         lvl = 2
         while len(directories) != 0:
             directories_cur_lvl = []
             for tmp_tb in directories:
-                tmp_dirs, tmp_leafs = self.parse_entries(tmp_tb, as_size, lvl=lvl)
+                tmp_dirs, tmp_leafs = self.parse_entries(tmp_tb, as_size, lvl=lvl, is_g_stage=is_g_stage)
                 directories_cur_lvl.extend(tmp_dirs)
                 leafs.extend(tmp_leafs)
             lvl = lvl + 1
             directories = directories_cur_lvl
 
-        for leaf in leafs:
-            leaf.va = make_canonical(leaf.va, as_size)
+        # G-stage input addresses are guest physical addresses: their high bits
+        # must be zero and are not sign-extended, so no canonicalization applies.
+        if not is_g_stage:
+            for leaf in leafs:
+                leaf.va = make_canonical(leaf.va, as_size)
 
         return leafs
 
@@ -119,23 +129,36 @@ class PT_RiscV64_Backend(PTArchBackend):
         else:
             raise Exception(f"Unknown mode: {hex(mode_value)}")
 
-    def walk(self, va):
+    def walk(self, va, args = None):
         entry_size = 8
         num_entries_per_page = int(4096 / entry_size)
         bits_per_level = int(math.log2(num_entries_per_page))
 
-        satp = self.machine.read_register("$satp")
-        pt_addr = extract(satp, 0, 43) << 12
-        mode_value = extract(satp, 60, 63)
+        is_g_stage = args is not None and getattr(args, "hgatp", None) is not None
+        if is_g_stage:
+            if args.hgatp:
+                reg_value = int(args.hgatp, 16)
+            else:
+                reg_value = self.machine.read_register("$hgatp")
+            reg_name = "hgatp"
+        else:
+            reg_value = self.machine.read_register("$satp")
+            reg_name = "satp"
+        pt_addr = extract(reg_value, 0, 43) << 12
+        mode_value = extract(reg_value, 60, 63)
         as_size = self.get_address_space_size_from_mode(mode_value)
 
         pt_walk = PageTableWalkInfo(va)
-        pt_walk.add_register_stage("satp", pt_addr)
+        pt_walk.add_register_stage(reg_name, pt_addr)
 
         iter = 0
         while True:
             top_bit = as_size - 1 - iter * bits_per_level
             low_bit = top_bit - bits_per_level + 1
+            # The G-stage x4 root table adds 2 index bits at the top level,
+            # widening the root VPN field upward without shifting its low bit.
+            if is_g_stage and iter == 0:
+                top_bit += 2
             entry_index = extract(va, low_bit, top_bit)
             entry_page_pa = pt_addr + entry_index * entry_size
             try:
@@ -189,27 +212,35 @@ class PT_RiscV64_Backend(PTArchBackend):
         raise exception(f"Uknown filter {filter_name}")
 
     def parse_tables(self, cache, args):
-        satp = args.satp
         requires_physical_contiguity = args.phys_verbose
 
-        if satp:
-            satp = int(satp[0], 16)
+        is_g_stage = args.hgatp is not None
+        if is_g_stage:
+            if args.hgatp:
+                reg_value = int(args.hgatp, 16)
+            else:
+                reg_value = self.machine.read_register("$hgatp")
+        elif args.satp:
+            reg_value = int(args.satp[0], 16)
         else:
-            satp = self.machine.read_register("$satp")
+            reg_value = self.machine.read_register("$satp")
 
+        # Distinguish G-stage from S-stage in the shared int-keyed cache using
+        # bit 59, which is unused by hgatp/satp (PPN is [43:0], MODE is [63:60]).
+        cache_key = reg_value | (1 << 59) if is_g_stage else reg_value
         all_blocks = None
 
-        if satp in cache:
-            all_blocks = cache[satp]
+        if cache_key in cache:
+            all_blocks = cache[cache_key]
         else:
-            mode_value = extract(satp, 60, 63)
+            mode_value = extract(reg_value, 60, 63)
             as_size = self.get_address_space_size_from_mode(mode_value)
-            pt_base = extract(satp, 0, 43) << 12
-            all_blocks = self.traverse_table(pt_base, as_size)
+            pt_base = extract(reg_value, 0, 43) << 12
+            all_blocks = self.traverse_table(pt_base, as_size, is_g_stage=is_g_stage)
             all_blocks = optimize([], [], all_blocks, PT_RiscV64_Backend.riscv64_semantically_similar, requires_physical_contiguity)
 
         if args.save:
-            cache[satp] = all_blocks
+            cache[cache_key] = all_blocks
 
         return all_blocks
 

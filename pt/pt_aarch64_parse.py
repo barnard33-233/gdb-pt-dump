@@ -92,7 +92,7 @@ class PT_Aarch64_Backend(PTArchBackend):
     def get_arch(self):
         return "aarch64"
 
-    def walk(self, va):
+    def walk(self, va, args = None):
         pt_walk = PageTableWalkInfo(va)
 
         # Use canonical form to determine which page table to use.

@@ -64,6 +64,6 @@ class PTArchBackend(ABC):
         pass
 
     @abstractmethod
-    def walk(self, va):
+    def walk(self, va, args):
         pass
 

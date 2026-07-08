@@ -52,6 +52,7 @@ class PageTableDump():
 
         if self.arch_backend.get_arch() == "riscv64":
             self.parser.add_argument("-satp", nargs=1)
+            self.parser.add_argument("-hgatp", nargs='?', const="", default=None)
 
         self.cache = dict()
 
@@ -175,7 +176,7 @@ class PageTableDump():
             else:
                 print("Not found")
         elif args.walk:
-            walk = self.arch_backend.walk(args.walk[0])
+            walk = self.arch_backend.walk(args.walk[0], args)
             print(walk)
         elif args.kaslr:
             self.arch_backend.print_kaslr_information(page_ranges)

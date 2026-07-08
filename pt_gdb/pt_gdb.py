@@ -169,8 +169,14 @@ class PageTableDumpGdbFrontend(gdb.Command):
                 The GPA of the TTBR1_EL1 register.
 
         - riscv64
-            `-satp HEX_ADDR`
-                The GPA of the SATP register.
+            `-satp HEX_VALUE`
+                The full value of the SATP register (including the MODE and PPN
+                fields). If not used, the script will use the architectural satp register.
+            `-hgatp [HEX_VALUE]`
+                Traverse the G-stage (guest-physical to supervisor-physical) page table
+                controlled by the HGATP register, using the Sv39x4/Sv48x4/Sv57x4 schemes.
+                If a value is provided, it is used as the full HGATP register value
+                (including MODE and PPN); otherwise the architectural hgatp register is used.
 
     Example usage:
         `pt -save -filter s w|x wb`

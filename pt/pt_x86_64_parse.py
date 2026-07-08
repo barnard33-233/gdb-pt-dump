@@ -66,7 +66,7 @@ class PT_x86_Common_Backend():
     def get_arch(self):
         raise NotImplementedError("")
 
-    def walk(self, va):
+    def walk(self, va, args = None):
 
         if self.has_paging_enabled() == False:
             raise Exception("Paging is not enabled")
